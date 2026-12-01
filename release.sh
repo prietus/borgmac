@@ -76,6 +76,7 @@ xcodebuild \
     -project BorgMac.xcodeproj \
     -scheme BorgMac \
     -configuration Release \
+    -destination "generic/platform=macOS" \
     -derivedDataPath "$DERIVED" \
     MARKETING_VERSION="$VERSION" \
     CURRENT_PROJECT_VERSION="$VERSION" \
