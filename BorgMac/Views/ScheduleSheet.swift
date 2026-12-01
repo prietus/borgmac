@@ -470,7 +470,7 @@ struct ScheduleEditorSheet: View {
                         }
                     }
 
-                    Text("When the Mac is on another network, the scheduled run is skipped and made up as soon as it joins one of these networks.")
+                    Text("When the Mac is on another network, the scheduled run is skipped and made up as soon as it joins one of these networks. A wired (Ethernet) connection doesn't count: the Mac must be on one of these Wi-Fi networks.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

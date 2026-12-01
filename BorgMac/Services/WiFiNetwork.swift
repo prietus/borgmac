@@ -142,6 +142,7 @@ final class WiFiMonitor: NSObject, ObservableObject {
     private let wifiClient = CWWiFiClient.shared()
     private var pollTimer: Timer?
     private var started = false
+    private var lastWritten: (ssid: String?, associated: Bool)?
 
     override init() {
         authorizationStatus = locationManager.authorizationStatus
@@ -179,7 +180,13 @@ final class WiFiMonitor: NSObject, ObservableObject {
     func refresh() {
         let ssid = WiFiNetwork.currentSSIDDirect()
         let associated = ssid != nil || WiFiNetwork.isAssociated()
-        WiFiNetwork.writeCache(ssid: ssid, associated: associated)
+        // The runner trusts the cache for as long as this process is
+        // alive, not by its age, so only rewrite it when something
+        // changed instead of on every 30 s poll.
+        if lastWritten == nil || lastWritten?.ssid != ssid || lastWritten?.associated != associated {
+            WiFiNetwork.writeCache(ssid: ssid, associated: associated)
+            lastWritten = (ssid, associated)
+        }
         if ssid != currentSSID {
             currentSSID = ssid
             onNetworkChange?(ssid)

@@ -22,9 +22,6 @@ final class CatchUpScheduler {
     /// Delay after launch / wake before checking, so the network (and any
     /// VPN or mounted volume) has a chance to come up first.
     static let settleDelay: TimeInterval = 45
-    /// Don't kick the same schedule again within this window, so a run
-    /// that keeps failing doesn't restart on every network blip.
-    static let cooldown: TimeInterval = 15 * 60
     /// Grace after a slot passes during which launchd itself is expected
     /// to be starting the job.
     static let slotGrace: TimeInterval = 2 * 60
@@ -35,7 +32,15 @@ final class CatchUpScheduler {
     /// another backup of the same repository.
     static let busyRecheck: TimeInterval = 5 * 60
 
-    private var lastKick: [UUID: Date] = [:]
+    /// When each schedule was last kickstarted by catch-up. Persisted so
+    /// the "one catch-up per missed slot" rule survives relaunches: a run
+    /// that keeps failing (server down, quota) would otherwise restart on
+    /// every launch, wake and network change, with a failure notification
+    /// each time.
+    private var lastKick: [UUID: Date] = CatchUpScheduler.loadLastKicks() {
+        didSet { Self.saveLastKicks(lastKick) }
+    }
+    private static let lastKickDefaultsKey = "catchUpLastKick"
     private var pending: DispatchWorkItem?
     private var started = false
 
@@ -89,7 +94,14 @@ final class CatchUpScheduler {
                 guard ScheduleManager.isInstalled(repoId: repo.id, scheduleId: schedule.id) else { continue }
                 let status = BackupStatusFile.read(for: schedule.id)
                 guard Self.isOverdue(schedule: schedule, status: status, now: now) else { continue }
-                if let last = lastKick[schedule.id], now.timeIntervalSince(last) < Self.cooldown { continue }
+                // One catch-up per missed slot. If we already kicked this
+                // schedule for the slot and it still isn't done, it failed;
+                // leave the next try to launchd's regular firing. (For
+                // hourly schedules the slot is "one hour ago", so this is
+                // a one-hour cooldown.)
+                if let last = lastKick[schedule.id],
+                   let slot = ScheduleManager.previousFireDate(for: schedule, before: now),
+                   last >= slot { continue }
                 // Don't spawn a runner that would only skip.
                 if WiFiNetwork.skipReason(for: schedule) != nil { continue }
 
@@ -127,15 +139,35 @@ final class CatchUpScheduler {
         guard let slot = ScheduleManager.previousFireDate(for: schedule, before: now) else { return false }
         if schedule.frequency != .hourly, now.timeIntervalSince(slot) < slotGrace { return false }
 
-        // Prefer the last success; fall back to the last attempt (so a
-        // schedule that has never succeeded isn't restarted after every
-        // failure) and then to the creation date (so a brand-new schedule
-        // doesn't fire the moment it's saved). Schedules from before
-        // `createdAt` existed that have never run count as overdue.
+        // Prefer the last success; fall back to the last attempt and then
+        // to the creation date (so a brand-new schedule doesn't fire the
+        // moment it's saved). Schedules from before `createdAt` existed
+        // that have never run count as overdue. A schedule that keeps
+        // failing stays overdue; the caller limits it to one catch-up
+        // per slot.
         guard let reference = status?.lastSuccess ?? status?.lastRun ?? schedule.createdAt else {
             return true
         }
         return reference < slot
+    }
+
+    private static func loadLastKicks() -> [UUID: Date] {
+        let raw = UserDefaults.standard.dictionary(forKey: lastKickDefaultsKey) as? [String: Double] ?? [:]
+        var out: [UUID: Date] = [:]
+        for (key, value) in raw {
+            if let id = UUID(uuidString: key) {
+                out[id] = Date(timeIntervalSince1970: value)
+            }
+        }
+        return out
+    }
+
+    private static func saveLastKicks(_ kicks: [UUID: Date]) {
+        var raw: [String: Double] = [:]
+        for (id, date) in kicks {
+            raw[id.uuidString] = date.timeIntervalSince1970
+        }
+        UserDefaults.standard.set(raw, forKey: lastKickDefaultsKey)
     }
 
     private static func loadRepositories() -> [Repository] {
